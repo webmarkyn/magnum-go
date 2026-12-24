@@ -361,6 +361,7 @@ def cmd_status(_a):
     left = max(0, int((t.get("access_exp") or 0) - time.time()))
     rleft = max(0, int((t.get("refresh_exp") or 0) - time.time()))
     return {
+        "has_access_token": bool(t.get("access_token")),
         "phone": t.get("phone"),
         "user_id": t.get("user_id"),
         "access_valid_min": left // 60,
@@ -654,14 +655,18 @@ def main():
 
     st.add_argument("--address", type=int, help="ID сохранённого адреса")
 
-    def cmd(name, fn):
-        s = sub.add_parser(name, parents=[st])
+    commands = {}
+
+    def cmd(name, fn, effect="read", *, scoped=True, consent=None):
+        s = sub.add_parser(name, parents=[st] if scoped else [])
+        commands[name] = (s, effect, consent)
         s.set_defaults(fn=fn)
         return s
 
-    cmd("login", cmd_login)
-    cmd("status", cmd_status)
-    cmd("stores", cmd_stores)
+    sub.add_parser("describe", help="описание команд в JSON без сети и входа")
+    cmd("login", cmd_login, "interactive", scoped=False, consent="human_only")
+    cmd("status", cmd_status, "local", scoped=False)
+    cmd("stores", cmd_stores, scoped=False).add_argument("--address", type=int)
 
     s = cmd("search", cmd_search)
     s.add_argument("query")
@@ -671,29 +676,29 @@ def main():
     s = cmd("categories", cmd_categories)
     s.add_argument("--parent", type=int)
 
-    cmd("cart", cmd_cart)
-    s = cmd("add", cmd_add)
+    cmd("cart", cmd_cart, "cart_read", consent="store_switch")
+    s = cmd("add", cmd_add, "cart_write", consent="user_request")
     s.add_argument("item_id", type=int)
     s.add_argument("qty", type=int, nargs="?", default=1)
-    s = cmd("remove", cmd_remove)
+    s = cmd("remove", cmd_remove, "cart_write", consent="user_request")
     s.add_argument("item_id", type=int)
-    cmd("clear", cmd_clear).add_argument(
+    cmd("clear", cmd_clear, "cart_write", consent="explicit_clear").add_argument(
         "--confirm", action="store_true", required=True, help="очистить корзину"
     )
 
-    cmd("addresses", cmd_addresses)
+    cmd("addresses", cmd_addresses, scoped=False)
     s = cmd("slots", cmd_slots)
     s.add_argument("--date")
     s.add_argument("--lat", type=float)
     s.add_argument("--lon", type=float)
 
-    s = cmd("order-info", cmd_order_info)
+    s = cmd("order-info", cmd_order_info, scoped=False)
     s.add_argument("order_id", type=int)
-    s = cmd("orders", cmd_orders)
+    s = cmd("orders", cmd_orders, scoped=False)
     s.add_argument("--active", action="store_true")
     s.add_argument("--size", type=int, default=20)
 
-    s = cmd("order", cmd_order)
+    s = cmd("order", cmd_order, "checkout", consent="explicit_order")
     mode = s.add_mutually_exclusive_group()
     mode.add_argument(
         "--dry-run", action="store_true", help="только предпросмотр (по умолчанию)"
@@ -711,6 +716,31 @@ def main():
     s.add_argument("--addressee")
 
     a = p.parse_args()
+    if a.cmd == "describe":
+        print(
+            json.dumps(
+                {
+                    "version": 1,
+                    "commands": {
+                        name: {
+                            "usage": parser.format_usage().strip().split(": ", 1)[-1],
+                            "effect": effect,
+                            "consent": consent,
+                        }
+                        for name, (parser, effect, consent) in commands.items()
+                    },
+                    "rules": [
+                        "Для входа передай управление человеку. Не запрашивай SMS или токены.",
+                        "Смена магазина при чтении корзины или предпросмотре может изменить корзину. Получи согласие заранее.",
+                        "order без --confirm выполняет предпросмотр. Отправляй --confirm только после согласования точного состава, суммы, адреса, интервала и оплаты.",
+                        "При неопределённом результате проверь orders. Не повторяй заказ автоматически.",
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
     if a.cmd == "add" and a.qty <= 0:
         p.error("Количество должно быть положительным")
     try:

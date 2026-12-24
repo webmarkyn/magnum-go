@@ -1,3 +1,5 @@
+import io
+import json
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +23,37 @@ def line(item_id, ext_id, qty, left, active=True):
 
 
 class MagnumTests(unittest.TestCase):
+    @patch.object(m, "load_tokens")
+    @patch.object(m, "_request")
+    def test_describe(self, request, tokens):
+        with (
+            patch("sys.argv", ["magnum.py", "describe"]),
+            patch("sys.stdout", io.StringIO()) as output,
+        ):
+            m.main()
+            spec = json.loads(output.getvalue())
+        request.assert_not_called()
+        tokens.assert_not_called()
+        self.assertEqual(spec["version"], 1)
+        commands = spec["commands"]
+        self.assertEqual(commands["order"]["consent"], "explicit_order")
+        self.assertEqual(commands["clear"]["consent"], "explicit_clear")
+        self.assertEqual(commands["cart"]["effect"], "cart_read")
+        self.assertEqual(commands["login"]["consent"], "human_only")
+        for name, entry in commands.items():
+            self.assertIn("magnum.py " + name, entry["usage"])
+            if entry["effect"] not in ("local", "read"):
+                self.assertTrue(entry["consent"])
+
+    @patch.object(m, "load_tokens")
+    def test_status_without_secrets(self, tokens):
+        tokens.return_value = {}
+        self.assertFalse(m.cmd_status(None)["has_access_token"])
+        tokens.return_value = {"access_token": "secret-value"}
+        result = m.cmd_status(None)
+        self.assertTrue(result["has_access_token"])
+        self.assertNotIn("secret-value", json.dumps(result))
+
     @patch("builtins.input", return_value="70000000000")
     @patch.object(m.getpass, "getpass", return_value="0000")
     @patch.object(
@@ -75,7 +108,6 @@ class MagnumTests(unittest.TestCase):
 
     @patch.object(m, "_request")
     def test_invalid_args(self, request):
-        import io
 
         for args in (["order", "--dry-run", "--confirm"], ["clear"], ["add", "1", "0"]):
             with (
