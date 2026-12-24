@@ -1,0 +1,126 @@
+import unittest
+from unittest.mock import patch
+
+import magnum as m
+
+
+def line(item_id, ext_id, qty, left, active=True):
+    pi = {
+        "extId": ext_id,
+        "name": f"товар {ext_id}",
+        "price": 10000,
+        "itemLeftovers": left,
+        "isActive": active,
+    }
+    return {
+        "itemId": item_id,
+        "quantity": qty,
+        "totalFullPrice": 10000 * qty,
+        "platformItem": pi,
+    }
+
+
+class MagnumTests(unittest.TestCase):
+    @patch("builtins.input", return_value="70000000000")
+    @patch.object(m.getpass, "getpass", return_value="0000")
+    @patch.object(
+        m, "_request", side_effect=[{}, {"token": "access", "refreshToken": "refresh"}]
+    )
+    def test_login(self, request, code, phone):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tokens.json"
+            with patch.object(m, "TOKENS_FILE", path):
+                self.assertEqual(m.cmd_login(None), {"ok": True})
+                self.assertEqual(m.load_tokens()["refresh_token"], "refresh")
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertFalse(request.call_args.kwargs["auth"])
+
+    def test_availability(self):
+        cart = {
+            "availableItems": [
+                line(1, 11, 1, "5"),
+                line(2, 12, 1000, "300"),
+                line(3, 13, 1, "9", active=False),
+            ],
+            "deletedItems": [line(4, 14, 1, "25")],
+            "totalPrice": 10000,
+        }
+        v = m.cart_view(cart, missing=[line(5, 15, 1, "7")])
+        assert [row["available"] for row in v["items"]] == [True, True, False, False]
+        assert v["items"][1]["left"] == 300.0
+        w = v["warnings"]
+        assert len(w) == 4, w
+        assert "остаток 300.0 меньше количества 1000" in w[0]
+        assert w[1].startswith("НЕТ В НАЛИЧИИ") and w[2].startswith("НЕТ В НАЛИЧИИ")
+        assert w[3].startswith("НЕТ В ЭТОМ МАГАЗИНЕ")
+        assert v["item_count"] == 1001
+
+        assert (
+            m.item_card(
+                {"availabilityId": 3, "isActive": False, "itemLeftovers": "25.674"}
+            )["available"]
+            is False
+        )
+        assert m.item_card({"availabilityId": 3})["available"] is True
+
+    @patch.object(m, "_request", return_value=[{"id": 1}, {"id": 2, "isDefault": True}])
+    def test_address(self, request):
+        self.assertEqual(m.default_location()["id"], 2)
+        self.assertEqual(m.default_location(1)["id"], 1)
+        with self.assertRaises(SystemExit):
+            m.default_location(3)
+
+    @patch.object(m, "_request")
+    def test_invalid_args(self, request):
+        import io
+
+        for args in (["order", "--dry-run", "--confirm"], ["clear"], ["add", "1", "0"]):
+            with (
+                patch("sys.argv", ["magnum"] + args),
+                patch("sys.stderr", io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                m.main()
+        request.assert_not_called()
+
+    @patch.object(
+        m,
+        "read_cart",
+        return_value=(
+            {"availableItems": [line(1, 1, 1, "5")], "totalPrice": 10000},
+            {"warnings": []},
+        ),
+    )
+    @patch.object(
+        m,
+        "default_location",
+        return_value={"location": {"geometry": {"coordinates": [0, 0]}}},
+    )
+    @patch.object(m, "_request")
+    def test_preview(self, request, location, cart):
+        from argparse import Namespace
+
+        slot = {"id": 1, "isAvailable": True, "startTime": "10", "endTime": "11"}
+        request.return_value = {"treeMap": {"2027-01-01": [slot]}}
+        args = Namespace(
+            address=None,
+            date=None,
+            period=1,
+            addressee=None,
+            comment=None,
+            payment=5,
+            confirm=False,
+        )
+        self.assertTrue(m.cmd_order(args)["dry_run"])
+        slot["isAvailable"] = False
+        args.confirm = True
+        with self.assertRaises(SystemExit):
+            m.cmd_order(args)
+        self.assertEqual([c.args[0] for c in request.call_args_list], ["GET", "GET"])
+
+
+if __name__ == "__main__":
+    unittest.main()
