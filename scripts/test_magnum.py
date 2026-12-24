@@ -71,6 +71,33 @@ class MagnumTests(unittest.TestCase):
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 self.assertFalse(request.call_args.kwargs["auth"])
 
+    @patch("builtins.input", return_value="70000000000")
+    @patch.object(m.getpass, "getpass", return_value="00123")
+    @patch.object(m, "save_tokens")
+    @patch.object(m, "_request")
+    def test_login_failure(self, request, save, code, phone):
+        error = m.ApiError(
+            400, {"errorCode": -1, "errorDescr": "CharSequence sensitive"}
+        )
+        for stage, responses in [("send_sms", [error]), ("verify_sms", [None, error])]:
+            request.reset_mock()
+            request.side_effect = responses
+            with (
+                patch("sys.argv", ["magnum.py", "login"]),
+                patch("sys.stdout", io.StringIO()) as output,
+                self.assertRaises(SystemExit) as exit,
+            ):
+                m.main()
+            self.assertEqual(exit.exception.code, 1)
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["stage"], stage)
+            self.assertFalse(result["retry_automatically"])
+            self.assertNotIn("sensitive", output.getvalue())
+            self.assertEqual(request.call_count, len(responses))
+            save.assert_not_called()
+        self.assertEqual(request.call_args.kwargs["body"]["smsCode"], "00123")
+        self.assertIn("CharSequence", result["error"])
+
     def test_availability(self):
         cart = {
             "availableItems": [

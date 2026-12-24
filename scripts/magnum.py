@@ -340,17 +340,42 @@ def use_store(store: str, address_id=None) -> None:
 # ---------------------------------------------------------------- commands
 
 
+class LoginError(ApiError):
+    def __init__(self, stage, error):
+        super().__init__(error.status, None)
+        self.stage = stage
+        self.server_error = (
+            stage == "verify_sms"
+            and error.status == 400
+            and isinstance(error.body, dict)
+            and error.body.get("errorCode") == -1
+            and "CharSequence" in str(error.body.get("errorDescr"))
+        )
+
+
 def cmd_login(_a):
     phone = input("Номер телефона (7XXXXXXXXXX): ").strip().lstrip("+")
     if len(phone) != 11 or not phone.startswith("7") or not phone.isdecimal():
         raise SystemExit("Нужен номер из 11 цифр, начиная с 7")
     path = "/auth/server/api/v1/security/customers/registration/move/"
-    _request("POST", path + "first", body={"phone": phone}, auth=False)
+    try:
+        _request("POST", path + "first", body={"phone": phone}, auth=False)
+    except ApiError as exc:
+        raise LoginError("send_sms", exc) from None
     code = getpass.getpass("Код из SMS: ").strip()
-    pair = _request(
-        "POST", path + "second", body={"phone": phone, "smsCode": code}, auth=False
-    )
-    if not pair.get("token") or not pair.get("refreshToken"):
+    if not code.isascii() or not code.isdecimal():
+        raise SystemExit("Введите только цифры из SMS")
+    try:
+        pair = _request(
+            "POST", path + "second", body={"phone": phone, "smsCode": code}, auth=False
+        )
+    except ApiError as exc:
+        raise LoginError("verify_sms", exc) from None
+    if (
+        not isinstance(pair, dict)
+        or not pair.get("token")
+        or not pair.get("refreshToken")
+    ):
         raise SystemExit("Не удалось получить пару токенов")
     store_pair(pair, fresh=True)
     return {"ok": True}
@@ -755,17 +780,18 @@ def main():
             use_store(a.store, getattr(a, "address", None))
         out = a.fn(a)
     except ApiError as e:
-        print(
-            json.dumps(
-                {
-                    "ok": False,
-                    "status": e.status,
-                    "error": "Ошибка запроса к Magnum GO",
-                },
-                ensure_ascii=False,
-                indent=1,
-            )
-        )
+        result = {
+            "ok": False,
+            "status": e.status,
+            "error": "Ошибка запроса к Magnum GO",
+        }
+        if isinstance(e, LoginError):
+            result.update(stage=e.stage, retry_automatically=False)
+            if e.server_error:
+                result["error"] = (
+                    "Ошибка Magnum GO при проверке SMS (CharSequence). Не запрашивайте новый код."
+                )
+        print(json.dumps(result, ensure_ascii=False, indent=1))
         sys.exit(1)
     print(json.dumps(out, ensure_ascii=False, indent=1))
 
