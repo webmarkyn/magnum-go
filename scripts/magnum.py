@@ -366,8 +366,12 @@ def cmd_login(_a):
     if not code.isascii() or not code.isdecimal():
         raise SystemExit("Введите только цифры из SMS")
     try:
+        # Magnum GO для Android 4.3.19 передаёт фиксированное поле pin вместе с кодом.
         pair = _request(
-            "POST", path + "second", body={"phone": phone, "smsCode": code}, auth=False
+            "POST",
+            path + "second",
+            body={"phone": phone, "pin": "0123", "smsCode": code},
+            auth=False,
         )
     except ApiError as exc:
         raise LoginError("verify_sms", exc) from None

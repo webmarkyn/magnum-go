@@ -4,8 +4,6 @@
 
 ## Начало работы
 
-> **Ограничение входа.** При проверке SMS возможна ошибка HTTP 400 (`verify_sms`, `CharSequence`). Причина пока неизвестна. Не повторяйте вход автоматически. Обновление действующей сессии проверено отдельно.
-
 ```bash
 python3 scripts/magnum.py describe
 python3 scripts/magnum.py status

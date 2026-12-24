@@ -95,7 +95,10 @@ class MagnumTests(unittest.TestCase):
             self.assertNotIn("sensitive", output.getvalue())
             self.assertEqual(request.call_count, len(responses))
             save.assert_not_called()
-        self.assertEqual(request.call_args.kwargs["body"]["smsCode"], "00123")
+        self.assertEqual(
+            request.call_args.kwargs["body"],
+            {"phone": "70000000000", "pin": "0123", "smsCode": "00123"},
+        )
         self.assertIn("CharSequence", result["error"])
 
     def test_availability(self):
